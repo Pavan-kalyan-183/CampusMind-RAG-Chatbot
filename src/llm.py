@@ -1,7 +1,6 @@
 """Generate concise, FAQ-grounded answers using the Groq chat API."""
 
 import os
-import re
 from pathlib import Path
 
 
@@ -26,23 +25,12 @@ Follow these rules:
 
 
 def _print_safe_diagnostic(stage, error, api_key=None):
-    """Temporarily print the underlying exception without exposing secrets."""
-    message = str(error)
-    secret = api_key or os.getenv("GROQ_API_KEY", "")
-    if secret:
-        message = message.replace(secret, "[REDACTED]")
-    message = re.sub(r"(?i)Bearer\s+\S+", "Bearer [REDACTED]", message)
-    message = re.sub(r"gsk_[A-Za-z0-9_-]+", "[REDACTED]", message)
-    message = re.sub(
-        r"(?i)(GROQ_API_KEY\s*[=:]\s*)[^\s,;]+",
-        r"\1[REDACTED]",
-        message,
-    )
-    print(f"LLM diagnostic [{stage}]: {type(error).__name__}: {message[:1200]}")
+    """Print exception type only, so provider errors cannot leak credentials."""
+    print(f"LLM diagnostic [{stage}]: {type(error).__name__}")
 
 
 def _get_groq_client_and_model():
-    """Load root .env settings and create the Groq client once."""
+    """Load local or Streamlit settings and create the Groq client once."""
     global _groq_client, _groq_model
 
     if _groq_client is not None:
@@ -58,13 +46,31 @@ def _get_groq_client_and_model():
             "python-dotenv is required to load the project environment file."
         ) from error
 
-    # Read settings from the project-root .env file. Values are never printed.
-    load_dotenv(dotenv_path=env_path, override=True)
-    api_key = os.getenv("GROQ_API_KEY", "").strip()
-    model_name = os.getenv("GROQ_MODEL", "").strip() or DEFAULT_MODEL
+    # Keep root .env support for local development. Deployment environment
+    # variables remain intact, and Streamlit secrets take precedence below.
+    load_dotenv(dotenv_path=env_path, override=False)
+    env_api_key = os.getenv("GROQ_API_KEY", "").strip()
+    env_model = os.getenv("GROQ_MODEL", "").strip()
+
+    secret_api_key = ""
+    secret_model = ""
+    try:
+        import streamlit as st
+
+        secret_api_key = str(st.secrets.get("GROQ_API_KEY", "")).strip()
+        secret_model = str(st.secrets.get("GROQ_MODEL", "")).strip()
+    except Exception:
+        # Streamlit raises when no secrets.toml is configured, as in local use.
+        pass
+
+    api_key = secret_api_key or env_api_key
+    model_name = secret_model or env_model or DEFAULT_MODEL
 
     if not api_key:
-        raise ValueError("GROQ_API_KEY is missing or empty in the root .env file.")
+        raise ValueError(
+            "GROQ_API_KEY is missing. Set it in the root .env file for local "
+            "development or in Streamlit Community Cloud app secrets."
+        )
 
     try:
         from groq import Groq
